@@ -5,11 +5,37 @@ import { AREAS, DEFAULT_LOCATION, FREE_DELIVERY_ABOVE, MAX_RADIUS_KM, parseLocat
 import { fuzzySearch } from '../lib/matcher.js';
 import { offerSummaries, storesNear } from '../lib/pricing.js';
 import { CATEGORIES } from '../seed.js';
+import { visionEnabled } from '../lib/vision.js';
+
+// Escape LIKE wildcards so a search for "50%" or "a_b" is taken literally
+const likeParam = (q) => `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+const LIKE_FIELDS = "(name LIKE ? ESCAPE '\\' OR brand LIKE ? ESCAPE '\\' OR generic_name LIKE ? ESCAPE '\\' OR manufacturer LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\')";
 
 const router = Router();
 
 router.get('/meta', (_req, res) => {
-  res.json({ areas: AREAS, categories: CATEGORIES, defaultLocation: DEFAULT_LOCATION, maxRadiusKm: MAX_RADIUS_KM, freeDeliveryAbove: FREE_DELIVERY_ABOVE });
+  res.json({
+    areas: AREAS,
+    categories: CATEGORIES,
+    defaultLocation: DEFAULT_LOCATION,
+    maxRadiusKm: MAX_RADIUS_KM,
+    freeDeliveryAbove: FREE_DELIVERY_ABOVE,
+    aiReading: visionEnabled(),
+  });
+});
+
+// Fast name suggestions for the search box
+router.get('/medicines/suggest', (req, res) => {
+  const q = String(req.query.q || '').trim();
+  if (q.length < 2) return res.json({ suggestions: [] });
+  let rows = db
+    .prepare(
+      `SELECT id, name, generic_name, rx_required FROM medicines WHERE ${LIKE_FIELDS}
+       ORDER BY (name LIKE ? ESCAPE '\\') DESC, name LIMIT 7`
+    )
+    .all(...Array(5).fill(likeParam(q)), `${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
+  if (!rows.length) rows = fuzzySearch(q, 5).map(({ id, name, generic_name, rx_required }) => ({ id, name, generic_name, rx_required }));
+  res.json({ suggestions: rows });
 });
 
 router.get('/stores', (req, res) => {
@@ -47,8 +73,8 @@ router.get('/medicines/search', (req, res) => {
   const where = [];
   const params = [];
   if (q) {
-    where.push('(name LIKE ? OR brand LIKE ? OR generic_name LIKE ? OR manufacturer LIKE ? OR category LIKE ?)');
-    params.push(...Array(5).fill(`%${q}%`));
+    where.push(LIKE_FIELDS);
+    params.push(...Array(5).fill(likeParam(q)));
   }
   if (category) {
     where.push('category = ?');
@@ -65,10 +91,17 @@ router.get('/medicines/search', (req, res) => {
   }
 
   const ql = q.toLowerCase();
-  const results = offerSummaries(medicines, loc).sort(
+  const sort = String(req.query.sort || 'relevance');
+  const saving = (m) => (m.min_price != null ? (m.mrp - m.min_price) / m.mrp : -1);
+  let results = offerSummaries(medicines, loc);
+  if (req.query.available === '1') results = results.filter((m) => m.store_count > 0);
+  if (req.query.otc === '1') results = results.filter((m) => !m.rx_required);
+  results.sort(
     (a, b) =>
-      Number(b.name.toLowerCase().startsWith(ql)) - Number(a.name.toLowerCase().startsWith(ql)) ||
       Number(b.store_count > 0) - Number(a.store_count > 0) ||
+      (sort === 'price' ? (a.min_price ?? Infinity) - (b.min_price ?? Infinity) : 0) ||
+      (sort === 'savings' ? saving(b) - saving(a) : 0) ||
+      Number(b.name.toLowerCase().startsWith(ql)) - Number(a.name.toLowerCase().startsWith(ql)) ||
       a.name.localeCompare(b.name)
   );
   res.json({ results, fuzzy });
