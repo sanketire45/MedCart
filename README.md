@@ -31,6 +31,16 @@ Then put your key in `server/.env` (`ANTHROPIC_API_KEY=...`) and restart `npm ru
 - With a key set, prescription images are sent to the Anthropic API to be read. If the AI call fails, the app falls back to local OCR for images.
 - `server/.env` is git-ignored. Never commit your key.
 
+### Pharmacy sign-up map search (optional Google key)
+
+Pharmacy owners register at `/register-store`: they search their area (for example "Bhosari, Pune"), pick their shop from the map, and the name, address and location are filled in for them.
+
+- With no key, the search uses free **OpenStreetMap** data (Nominatim + Overpass). This works out of the box, but some areas have fewer shops mapped. When the public map servers are busy, the app shows a shorter list and says so.
+- For fuller results, put a Google Maps Platform key with **Places API (New)** enabled in `server/.env` as `GOOGLE_MAPS_API_KEY=...`. Google results are then shown on an embedded Google map, as Google's terms require. Places Text Search is a paid API with a monthly free allowance, so set a budget alert in Google Cloud.
+- If a shop isn't on the map, the owner adds it manually and drops a pin.
+
+**Why we don't copy every pharmacy from the map into our database:** listings are looked up live and only cached in memory for 30 minutes. A store is saved only when its owner registers it, together with its map ID, so the same shop can't be claimed twice. Google's terms allow keeping place IDs but not bulk copies of listing data, and unclaimed listings would be misleading anyway: they have no prices, no stock and nobody to accept orders.
+
 On first start the database is created and filled with demo data: 10 pharmacies around Pune, about 60 medicines, and different prices and stock at each store.
 
 | Demo login | Phone |
@@ -68,8 +78,13 @@ npm run reset-db
 - Account page: edit your name and default delivery address.
 - Mobile layout with an app-style bottom tab bar.
 
-**Pharmacy partners** (`/partner`)
-- Register a pharmacy (address, licence number, location, hours, open/closed switch).
+**Pharmacy partners** (`/register-store`, then `/partner`)
+- **Register your pharmacy in about 5 minutes:**
+  1. Search your area or use GPS, then pick your shop from the map list (or type its name to filter). Shops already on MedCart are marked, so the same shop can't be registered twice.
+  2. Confirm the details that came from the map, add your drug licence number, hours and a store-wide discount on MRP, and adjust the pin. A Google Maps view lets you check the spot.
+  3. Tick what you stock. The medicines most pharmacies carry are already ticked and priced from your discount. Search the catalog, untick what you don't sell, or add products the catalog doesn't have.
+  New stores go live straight away with a "New on MedCart" badge. Their licence shows as pending until it's verified, which is when the "Licence verified" badge appears.
+- **Bulk update:** set a store-wide discount and re-price everything in one go. Upload a photo or PDF of a distributor bill, or a CSV from billing software (Marg, Busy, Tally, Excel). It's read by AI (or OCR for printed bills), matched to the catalog, and shown for review before stock is added or replaced. A CSV template is included.
 - Manage inventory: add products from the shared catalog, set your price (capped at MRP) and stock, and create catalog items that are missing.
 - Incoming orders refresh on their own, with a chime and a tab-title badge when a new one arrives. View the customer's prescription, then accept, pack, dispatch and deliver, or reject with a reason the customer sees. Stock is deducted on order and put back on reject or cancel.
 - Low-stock filter and warnings in inventory. Customer ratings and reviews show on completed orders.
@@ -92,13 +107,18 @@ server/src/
   lib/matcher.js        OCR text or AI output -> catalog medicines (fuzzy match, strength, dosage -> qty)
   lib/vision.js         AI prescription reading (structured output: medicines, dosage, doctor, confidence)
   lib/ocr.js            Tesseract wrapper (fallback)
+  lib/places.js         pharmacy lookup for sign-up: Google Places (New) or OpenStreetMap, cached in memory
+  lib/stockImport.js    distributor bill / CSV rows -> catalog medicines with quantities
   routes/catalog.js     /stores, /medicines/search, /medicines/:id (offers + substitutes)
   routes/prescriptions.js  upload + AI/OCR, saved prescriptions & refills, quote the whole list across stores
   routes/orders.js      preview bill, checkout, my orders, tracking, cancel, rate, reorder
-  routes/owner.js       partner: stores, inventory, catalog additions, order status
+  routes/partners.js    sign-up: map search, starter medicine list, register (claim) a pharmacy
+  routes/owner.js       partner: stores, inventory, discount, bill/CSV import, catalog additions, order status
 client/src/
   context/AppContext.jsx  auth, location, cart (one store at a time)
-  pages/                  Home, Search, Medicine, Store, Prescription, Cart, Orders, OrderDetail, Account, Login, Partner
+  components/MapView.jsx  Leaflet + OpenStreetMap tiles (loaded only on the sign-up page)
+  pages/                  Home, Search, Medicine, Store, Prescription, Cart, Orders, OrderDetail, Account, Login,
+                          Partner, RegisterStore
 ```
 
 **Data model in one line:** a shared `medicines` catalog (with `generic_name` = salt + strength, which is how substitutes are found), plus an `inventory(store_id, medicine_id, price, stock)` table, which is each shop's own price list. Every price comparison is a query over `inventory`.
@@ -124,7 +144,12 @@ Prescription images are private. Only the person who uploaded one, or the pharma
 | POST | `/api/orders/preview` · `/api/orders` | bill preview · place order |
 | GET | `/api/orders/:id` | tracking |
 | POST | `/api/orders/:id/rate` · GET `/api/orders/:id/reorder` | rate a delivered order · items for reorder |
-| * | `/api/owner/...` | partner dashboard APIs |
+| GET | `/api/partners/places?area&lat&lng&q` | pharmacies near an area, marked if already registered |
+| GET | `/api/partners/starter-kit` | catalog with commonly stocked items pre-selected |
+| POST | `/api/partners/register` | claim a pharmacy: details, licence, discount, starting stock |
+| POST | `/api/owner/stores/:id/discount` | store-wide discount, optionally re-price everything |
+| POST | `/api/owner/stores/:id/import` · `/import/apply` | read a bill photo/PDF/CSV · apply the reviewed stock |
+| * | `/api/owner/...` | other partner dashboard APIs |
 
 ## Known limits of this MVP and next steps
 
@@ -132,6 +157,6 @@ Prescription images are private. Only the person who uploaded one, or the pharma
 2. **Payments.** Add UPI/cards through Razorpay or Cashfree. Only COD and UPI-on-delivery exist today.
 3. **Delivery partners.** Add a rider app or role with assignment and live location, or integrate Dunzo/Porter/Shadowfax.
 4. **Database.** Move to PostgreSQL + PostGIS for real geo queries at scale. The schema ports over directly.
-5. **Compliance (India).** Verify pharmacy drug licences, have a pharmacist verify every Rx order, keep prescription records, and follow the e-pharmacy rules and DPDP Act for health data.
-6. **Catalog.** Import a full medicine master (around 100k SKUs) instead of the 60 demo items. Store owners could then sync stock from their billing software (Marg, GoFrugal) instead of typing it in.
+5. **Compliance (India).** Add an admin screen to verify drug licences (new stores are saved as unverified today), have a pharmacist verify every Rx order, keep prescription records, and follow the e-pharmacy rules and DPDP Act for health data.
+6. **Catalog.** Import a full medicine master (around 100k SKUs) instead of the 60 demo items, so bill imports match nearly every line. A direct sync with billing software (Marg, GoFrugal) would remove the CSV step.
 7. **Push notifications** to customers and stores (web push or WhatsApp), so alerts arrive even when the tab is closed.
