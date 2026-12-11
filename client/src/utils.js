@@ -76,3 +76,38 @@ export function makeSamplePrescription() {
   g.fillText('Signature', 820, 840);
   return new Promise((resolve) => c.toBlob((b) => resolve(new File([b], 'sample-prescription.png', { type: 'image/png' })), 'image/png'));
 }
+
+/** Only allow in-app redirect targets like "/cart" (not "//evil.com" or full URLs). */
+export const safeNext = (p) => (typeof p === 'string' && p.startsWith('/') && !p.startsWith('//') ? p : null);
+
+/**
+ * Prepares a prescription for upload: phone photos are often 5–15 MB, so images are
+ * resized to max 2000px and re-encoded as JPEG. PDFs are sent as-is.
+ */
+export async function prepareUpload(file) {
+  if (file.type === 'application/pdf') return file;
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    throw new Error('This image format is not supported. Please upload a JPG or PNG (on iPhone, set Camera → Formats → Most Compatible).');
+  }
+  const scale = Math.min(1, 2000 / Math.max(bitmap.width, bitmap.height));
+  if (scale === 1 && file.size < 3 * 1024 * 1024 && /^image\/(jpeg|png|webp)$/.test(file.type)) return file;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  const g = canvas.getContext('2d');
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, canvas.width, canvas.height);
+  g.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.88));
+  return new File([blob], (file.name || 'prescription').replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg' });
+}
+
+export const FORM_ICON = {
+  tablet: '💊', capsule: '💊', syrup: '🧴', suspension: '🧴', liquid: '🧴', gel: '🧴', cream: '🧴', ointment: '🧴',
+  balm: '🫙', drops: '💧', injection: '💉', sachet: '🥤', powder: '🥤', device: '🩺', other: '🩹',
+};
+
+export const directionsUrl = (lat, lng) => `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`;

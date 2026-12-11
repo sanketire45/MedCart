@@ -1,5 +1,7 @@
+import { useEffect } from 'react';
 // Shared small UI pieces: icons, add/qty button, badges, modal, toast, loaders.
 import { useApp } from '../context/AppContext.jsx';
+import { FORM_ICON } from '../utils.js';
 
 const PATHS = {
   search: <><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></>,
@@ -21,6 +23,16 @@ const PATHS = {
   chevron: <path d="m9 6 6 6-6 6" />,
   shield: <><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z" /><path d="m9 12 2 2 4-4" /></>,
   locate: <><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3" /><circle cx="12" cy="12" r="7" /></>,
+  camera: <><path d="M4 8h3l2-3h6l2 3h3v11H4z" /><circle cx="12" cy="13" r="3.5" /></>,
+  image: <><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="9" cy="10" r="2" /><path d="m21 16-5-5-9 9" /></>,
+  sparkle: <><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" /><path d="M19 15l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z" /></>,
+  refresh: <><path d="M20 11a8 8 0 1 0-2.3 5.7" /><path d="M20 4v7h-7" /></>,
+  phone: <path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z" />,
+  map: <><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2z" /><path d="M9 4v14M15 6v14" /></>,
+  home: <><path d="M3 11 12 4l9 7" /><path d="M5 10v10h14V10" /></>,
+  grid: <><rect x="4" y="4" width="7" height="7" rx="1" /><rect x="13" y="4" width="7" height="7" rx="1" /><rect x="4" y="13" width="7" height="7" rx="1" /><rect x="13" y="13" width="7" height="7" rx="1" /></>,
+  bell: <><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z" /><path d="M10 20a2 2 0 0 0 4 0" /></>,
+  alert: <><path d="M12 3 2 20h20z" /><path d="M12 10v4M12 17h.01" /></>,
 };
 
 export function Icon({ name, size = 18, className = '' }) {
@@ -28,6 +40,56 @@ export function Icon({ name, size = 18, className = '' }) {
     <svg className={`icon ${className}`} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       {PATHS[name]}
     </svg>
+  );
+}
+
+/** Product thumbnail: a tinted tile with an icon for the dosage form. */
+export function MedIcon({ form, size = 48 }) {
+  return (
+    <span className={`med-icon form-${form || 'other'}`} style={{ width: size, height: size, fontSize: size * 0.45 }} aria-hidden="true">
+      {FORM_ICON[form] || '💊'}
+    </span>
+  );
+}
+
+export function Skeleton({ h = 16, w = '100%', r = 8, style }) {
+  return <span className="skeleton" style={{ height: h, width: w, borderRadius: r, ...style }} />;
+}
+
+export function SkeletonList({ rows = 5 }) {
+  return (
+    <div className="card list">
+      {Array.from({ length: rows }, (_, i) => (
+        <div key={i} className="skeleton-row">
+          <Skeleton h={48} w={48} r={12} />
+          <div className="grow">
+            <Skeleton h={14} w="45%" />
+            <Skeleton h={12} w="70%" style={{ marginTop: 8 }} />
+          </div>
+          <Skeleton h={32} w={80} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function Stars({ value, onChange, size = 22 }) {
+  return (
+    <span className="stars" role={onChange ? 'radiogroup' : undefined}>
+      {[1, 2, 3, 4, 5].map((n) => (
+        <button
+          key={n}
+          type="button"
+          className={n <= value ? 'on' : ''}
+          style={{ fontSize: size }}
+          disabled={!onChange}
+          onClick={() => onChange?.(n)}
+          aria-label={`${n} star${n > 1 ? 's' : ''}`}
+        >
+          ★
+        </button>
+      ))}
+    </span>
   );
 }
 
@@ -77,6 +139,15 @@ export function AddButton({ store, medicine, price, stock }) {
 }
 
 export function Modal({ title, children, onClose, actions }) {
+  useEffect(() => {
+    const onKey = (e) => e.key === 'Escape' && onClose();
+    document.addEventListener('keydown', onKey);
+    document.body.classList.add('modal-open');
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.body.classList.remove('modal-open');
+    };
+  }, [onClose]);
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
@@ -91,11 +162,27 @@ export function Modal({ title, children, onClose, actions }) {
   );
 }
 
-/** Global overlays: replace-cart confirmation + toast. */
+/** Global overlays: replace-cart confirmation, confirm dialogs, toast. */
 export function GlobalOverlays() {
-  const { pending, confirmPending, cancelPending, cart, toast } = useApp();
+  const { pending, confirmPending, cancelPending, cart, toast, dialog, closeDialog } = useApp();
   return (
     <>
+      {dialog && (
+        <Modal
+          title={dialog.title}
+          onClose={() => closeDialog(false)}
+          actions={
+            <>
+              <button className="btn btn-ghost" onClick={() => closeDialog(false)}>{dialog.cancelLabel || 'Cancel'}</button>
+              <button className={`btn ${dialog.danger ? 'btn-danger-solid' : 'btn-primary'}`} onClick={() => closeDialog(true)} autoFocus>
+                {dialog.confirmLabel || 'Confirm'}
+              </button>
+            </>
+          }
+        >
+          {dialog.message}
+        </Modal>
+      )}
       {pending && (
         <Modal
           title="Replace cart items?"

@@ -1,5 +1,5 @@
 // Global app state: logged-in user, delivery location + meta, and the cart.
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { api, setToken, getToken } from '../api.js';
 
 const AppContext = createContext(null);
@@ -66,11 +66,23 @@ export function AppProvider({ children }) {
     localStorage.setItem('medcart_cart', JSON.stringify(cart));
   }, [cart]);
 
+  const toastTimer = useRef(null);
   const showToast = useCallback((msg) => {
     setToast(msg);
-    clearTimeout(showToast.t);
-    showToast.t = setTimeout(() => setToast(null), 2200);
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 2400);
   }, []);
+
+  // ---- in-app confirm dialog: `if (await confirm({...}))`
+  const [dialog, setDialog] = useState(null);
+  const confirm = useCallback((opts) => new Promise((resolve) => setDialog({ ...opts, resolve })), []);
+  const closeDialog = useCallback(
+    (answer) => {
+      dialog?.resolve(answer);
+      setDialog(null);
+    },
+    [dialog]
+  );
 
   const storeInfo = (s) => ({ id: s.id, name: s.name, area: s.area });
 
@@ -104,7 +116,7 @@ export function AppProvider({ children }) {
   const addToCart = useCallback(
     (store, med, price, qty = 1) =>
       addItems(store, [
-        { medicine_id: med.id, name: med.name, pack_size: med.pack_size, mrp: med.mrp, price, qty, rx_required: !!med.rx_required },
+        { medicine_id: med.id, name: med.name, form: med.form, pack_size: med.pack_size, mrp: med.mrp, price, qty, rx_required: !!med.rx_required },
       ]),
     [addItems]
   );
@@ -117,6 +129,22 @@ export function AppProvider({ children }) {
   }, []);
 
   const clearCart = useCallback(() => setCart(EMPTY_CART), []);
+
+  /** Keep cart prices in step with the server's live bill (owners can change prices). */
+  const syncCartPrices = useCallback((lines) => {
+    setCart((c) => {
+      let changed = false;
+      const items = c.items.map((i) => {
+        const l = lines.find((x) => x.medicine_id === i.medicine_id);
+        if (l && l.price !== i.price) {
+          changed = true;
+          return { ...i, price: l.price, mrp: l.mrp };
+        }
+        return i;
+      });
+      return changed ? { ...c, items } : c;
+    });
+  }, []);
   const setCartPrescription = useCallback((id) => setCart((c) => ({ ...c, prescriptionId: id })), []);
 
   const qtyInCart = useCallback(
@@ -128,11 +156,12 @@ export function AppProvider({ children }) {
     () => ({
       user, setUser, authReady, login, logout,
       meta, location, setLocation,
-      cart, addToCart, addItems, setQty, clearCart, setCartPrescription, qtyInCart,
+      cart, addToCart, addItems, setQty, clearCart, setCartPrescription, qtyInCart, syncCartPrices,
       pending, confirmPending: () => { applyAdd({ ...pending, replace: true }); setPending(null); }, cancelPending: () => setPending(null),
       toast, showToast,
+      dialog, confirm, closeDialog,
     }),
-    [user, authReady, login, logout, meta, location, setLocation, cart, addToCart, addItems, setQty, clearCart, setCartPrescription, qtyInCart, pending, applyAdd, toast, showToast]
+    [user, authReady, login, logout, meta, location, setLocation, cart, addToCart, addItems, setQty, clearCart, setCartPrescription, qtyInCart, syncCartPrices, pending, applyAdd, toast, showToast, dialog, confirm, closeDialog]
   );
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
