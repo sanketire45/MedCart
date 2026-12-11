@@ -4,7 +4,7 @@ A medicine delivery marketplace, built like a food delivery app: local pharmacie
 
 ## Run it locally
 
-Requirements: **Node.js 22.5 or newer** (uses Node's built-in SQLite, so there is no database to install).
+Requirements: **Node.js 22.13 or newer** (uses Node's built-in SQLite, so there is no database to install).
 
 ```bash
 npm run setup
@@ -16,6 +16,20 @@ npm run dev
 
 - Website: http://localhost:5173
 - API: http://localhost:4000/api
+
+### Turn on AI reading for handwritten prescriptions (optional)
+
+Without a key, the app reads **printed** prescriptions with local OCR (Tesseract). To read **handwritten** prescriptions and PDFs, add an Anthropic API key:
+
+```bash
+cp server/.env.example server/.env
+```
+
+Then put your key in `server/.env` (`ANTHROPIC_API_KEY=...`) and restart `npm run dev`. The upload page shows "AI prescription reading is on" when it is active.
+
+- The model is `claude-opus-5-5` by default (`VISION_MODEL` and `VISION_EFFORT` in `.env` change it). Server-side fallback to another model is enabled, so a busy model doesn't fail the upload.
+- With a key set, prescription images are sent to the Anthropic API to be read. If the AI call fails, the app falls back to local OCR for images.
+- `server/.env` is git-ignored. Never commit your key.
 
 On first start the database is created and filled with demo data: 10 pharmacies around Pune, about 60 medicines, and different prices and stock at each store.
 
@@ -36,24 +50,36 @@ npm run reset-db
 
 **Customers**
 - Pick a delivery area or use GPS. Pharmacies are sorted by distance and show ETA, rating and hours.
-- Search by brand, salt or category. Typos are tolerated ("azithrall" finds Azithral).
+- Search by brand, salt or category, with live suggestions as you type. Typos are tolerated ("azithrall" finds Azithral). Sort by price or discount, and filter to in-stock or no-prescription items.
 - Medicine page: price at every nearby store, cheapest first, plus **cheaper substitutes with the same composition** (such as generics).
-- **Prescription upload**: the photo is read by OCR, then medicine names, strengths and dosage are detected ("1-0-1 x 5 days" works out how many strips to buy). Every nearby pharmacy is then ranked for the *whole list*: how many items it has, total price, delivery time. You can optionally allow same-salt substitutes. Click "Try with a sample prescription" to see this without a real one.
+- **Prescription upload** (take a photo, pick from the gallery, or upload a PDF):
+  - With AI reading on, a vision model reads handwritten or printed prescriptions. It returns each medicine with strength, form, dosage and duration, plus the doctor, patient and date, and flags anything it couldn't read clearly.
+  - Without it, local OCR reads printed text.
+  - Either way, names are matched to the catalog, and dosage like "1-0-1 x 5 days" or "BD for 30 days" works out how many strips to buy. Hard-to-read items are marked "please check", and everything stays editable.
+  - Every nearby pharmacy is then ranked for the *whole list*: how many items it has, total price, delivery time. You can optionally allow same-salt substitutes.
+  - Click "Try a sample" to see this without a real prescription.
+  - Large phone photos are resized in the browser before upload.
+- **Saved prescriptions** (Account page): view them, refill one in a tap, or delete it.
 - Cart from one pharmacy at a time, as on Swiggy/Zomato. Live bill from the server, with free delivery above ₹299.
 - Rx-only medicines can't be ordered without an attached prescription.
-- Live order tracking: placed → accepted → packed → out for delivery → delivered.
+- Cart prices stay in sync with the server: if a pharmacy changes a price, the cart updates and says so.
+- Live order tracking: placed → accepted → packed → out for delivery → delivered. If a pharmacy rejects an order, you see its reason.
+- **Reorder** any past order in one tap, rate delivered orders (stars + review, which feed the store rating), call the pharmacy, or get directions.
+- Account page: edit your name and default delivery address.
+- Mobile layout with an app-style bottom tab bar.
 
 **Pharmacy partners** (`/partner`)
 - Register a pharmacy (address, licence number, location, hours, open/closed switch).
 - Manage inventory: add products from the shared catalog, set your price (capped at MRP) and stock, and create catalog items that are missing.
-- Incoming orders refresh on their own. View the customer's prescription, then accept, reject, pack, dispatch and deliver. Stock is deducted on order and put back on reject or cancel.
+- Incoming orders refresh on their own, with a chime and a tab-title badge when a new one arrives. View the customer's prescription, then accept, pack, dispatch and deliver, or reject with a reason the customer sees. Stock is deducted on order and put back on reject or cancel.
+- Low-stock filter and warnings in inventory. Customer ratings and reviews show on completed orders.
 
 ## Architecture
 
 ```
 client/  React 19 + Vite + React Router         (port 5173, proxies /api to the server)
 server/  Node + Express 5 + SQLite (node:sqlite) (port 4000)
-         tesseract.js for prescription OCR (runs locally)
+         Claude vision (Anthropic SDK) for handwritten prescriptions, tesseract.js OCR as the local fallback
 ```
 
 ```
@@ -63,22 +89,23 @@ server/src/
   seed.js               demo pharmacies, catalog, per-store prices
   lib/geo.js            distance (haversine), ETA, delivery fee, demo areas
   lib/pricing.js        nearby stores, cheapest offers, server-side cart pricing
-  lib/matcher.js        OCR text -> catalog medicines (fuzzy match, strength, dosage -> qty)
-  lib/ocr.js            Tesseract wrapper
+  lib/matcher.js        OCR text or AI output -> catalog medicines (fuzzy match, strength, dosage -> qty)
+  lib/vision.js         AI prescription reading (structured output: medicines, dosage, doctor, confidence)
+  lib/ocr.js            Tesseract wrapper (fallback)
   routes/catalog.js     /stores, /medicines/search, /medicines/:id (offers + substitutes)
-  routes/prescriptions.js  upload + OCR, re-parse text, quote the whole list across stores
-  routes/orders.js      preview bill, checkout, my orders, tracking, cancel
+  routes/prescriptions.js  upload + AI/OCR, saved prescriptions & refills, quote the whole list across stores
+  routes/orders.js      preview bill, checkout, my orders, tracking, cancel, rate, reorder
   routes/owner.js       partner: stores, inventory, catalog additions, order status
 client/src/
   context/AppContext.jsx  auth, location, cart (one store at a time)
-  pages/                  Home, Search, Medicine, Store, Prescription, Cart, Orders, OrderDetail, Login, Partner
+  pages/                  Home, Search, Medicine, Store, Prescription, Cart, Orders, OrderDetail, Account, Login, Partner
 ```
 
 **Data model in one line:** a shared `medicines` catalog (with `generic_name` = salt + strength, which is how substitutes are found), plus an `inventory(store_id, medicine_id, price, stock)` table, which is each shop's own price list. Every price comparison is a query over `inventory`.
 
 **Prices are never trusted from the browser.** Checkout re-prices the cart, checks stock and delivery radius, and enforces the prescription rule on the server inside a transaction.
 
-Prescription images are private. Only the person who uploaded one, or the pharmacy fulfilling an order that uses it, can view it.
+Prescription images are private. Only the person who uploaded one, or the pharmacy fulfilling an order that uses it, can view it. Uploads are rate-limited, size-capped at 10 MB, and limited to images and PDFs. Logins expire after 30 days.
 
 ## Main API
 
@@ -87,22 +114,24 @@ Prescription images are private. Only the person who uploaded one, or the pharma
 | POST | `/api/auth/login` | phone + name login (demo, no OTP) |
 | GET | `/api/stores?lat&lng` | pharmacies by distance |
 | GET | `/api/stores/:id` | store + its inventory |
-| GET | `/api/medicines/search?q&category&lat&lng` | search with lowest nearby price |
+| GET | `/api/medicines/suggest?q` | autocomplete |
+| GET | `/api/medicines/search?q&category&sort&available&otc&lat&lng` | search with lowest nearby price |
 | GET | `/api/medicines/:id?lat&lng` | price at each store + substitutes |
-| POST | `/api/prescriptions` | upload image → OCR → detected medicines |
+| POST | `/api/prescriptions` | upload image/PDF → AI or OCR → detected medicines |
+| GET | `/api/prescriptions` · `/api/prescriptions/:id` | saved prescriptions · reopen for refill |
 | POST | `/api/prescriptions/parse` | detect medicines from typed text |
 | POST | `/api/prescriptions/quote` | rank stores for a list of medicines |
 | POST | `/api/orders/preview` · `/api/orders` | bill preview · place order |
 | GET | `/api/orders/:id` | tracking |
+| POST | `/api/orders/:id/rate` · GET `/api/orders/:id/reorder` | rate a delivered order · items for reorder |
 | * | `/api/owner/...` | partner dashboard APIs |
 
 ## Known limits of this MVP and next steps
 
-1. **Handwritten prescriptions.** Tesseract reads printed text well but handwriting badly. Swap `server/src/lib/ocr.js` for a vision model (Google Vision, AWS Textract or an LLM with vision). The matcher, and the editable review screen in front of it, stay the same.
-2. **Real auth.** Use SMS OTP (MSG91, Twilio) and JWT or secure cookies.
-3. **Payments.** Add UPI/cards through Razorpay or Cashfree. Only COD and UPI-on-delivery exist today.
-4. **Delivery partners.** Add a rider app or role with assignment and live location, or integrate Dunzo/Porter/Shadowfax.
-5. **Database.** Move to PostgreSQL + PostGIS for real geo queries at scale. The schema ports over directly.
-6. **Compliance (India).** Verify pharmacy drug licences, have a pharmacist verify every Rx order, keep prescription records, and follow the e-pharmacy rules and DPDP Act for health data.
-7. **Catalog.** Import a full medicine master (around 100k SKUs) instead of the 60 demo items. Store owners could then sync stock from their billing software (Marg, GoFrugal) instead of typing it in.
-8. **Push notifications** to stores for new orders (web push or WhatsApp), and ratings and reviews.
+1. **Real auth.** Use SMS OTP (MSG91, Twilio) and JWT or secure cookies.
+2. **Payments.** Add UPI/cards through Razorpay or Cashfree. Only COD and UPI-on-delivery exist today.
+3. **Delivery partners.** Add a rider app or role with assignment and live location, or integrate Dunzo/Porter/Shadowfax.
+4. **Database.** Move to PostgreSQL + PostGIS for real geo queries at scale. The schema ports over directly.
+5. **Compliance (India).** Verify pharmacy drug licences, have a pharmacist verify every Rx order, keep prescription records, and follow the e-pharmacy rules and DPDP Act for health data.
+6. **Catalog.** Import a full medicine master (around 100k SKUs) instead of the 60 demo items. Store owners could then sync stock from their billing software (Marg, GoFrugal) instead of typing it in.
+7. **Push notifications** to customers and stores (web push or WhatsApp), so alerts arrive even when the tab is closed.
