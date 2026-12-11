@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api } from '../api.js';
-import { Empty, Icon, QtyStepper, RxBadge, Spinner } from '../components/ui.jsx';
+import { Empty, Icon, MedIcon, QtyStepper, RxBadge, Spinner } from '../components/ui.jsx';
 import { useApp } from '../context/AppContext.jsx';
-import { inr } from '../utils.js';
+import { fmtDate, inr, prepareUpload } from '../utils.js';
 
 export default function Cart() {
-  const { cart, setQty, user, location, meta, clearCart, setCartPrescription } = useApp();
+  const { cart, setQty, user, location, meta, clearCart, setCartPrescription, syncCartPrices, confirm } = useApp();
+  const [priceNote, setPriceNote] = useState(false);
   const nav = useNavigate();
   const [bill, setBill] = useState(null);
   const [billError, setBillError] = useState(null);
@@ -34,14 +35,18 @@ export default function Cart() {
       method: 'POST',
       body: { store_id: cart.store.id, items: cart.items.map((i) => ({ medicine_id: i.medicine_id, qty: i.qty })), lat: location.lat, lng: location.lng },
     })
-      .then(setBill)
+      .then((b) => {
+        setBill(b);
+        if (b.lines.some((l) => cart.items.find((i) => i.medicine_id === l.medicine_id)?.price !== l.price)) setPriceNote(true);
+        syncCartPrices(b.lines);
+      })
       .catch((e) => { setBill(null); setBillError(e.message); });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
   if (!cart.items.length) {
     return (
-      <div className="container page">
+      <div className="container page mid">
         <Empty icon="cart" title="Your cart is empty">
           <p>Search for a medicine or upload a prescription to get started.</p>
           <div className="row-gap center">
@@ -60,7 +65,7 @@ export default function Cart() {
     setRxUploading(true);
     try {
       const form = new FormData();
-      form.append('file', file);
+      form.append('file', await prepareUpload(file));
       const d = await api('/prescriptions', { method: 'POST', form });
       setCartPrescription(d.id);
       setRxList((l) => [{ id: d.id, original_name: file.name, created_at: new Date().toISOString() }, ...l]);
@@ -98,7 +103,7 @@ export default function Cart() {
   const freeAbove = meta?.freeDeliveryAbove ?? 299;
 
   return (
-    <div className="container page">
+    <div className="container page mid">
       <h1 className="page-title">Checkout</h1>
       <div className="checkout">
         <div className="col">
@@ -108,11 +113,21 @@ export default function Cart() {
                 <Link to={`/store/${cart.store.id}`} className="store-link big">{cart.store.name}</Link>
                 <div className="muted small">{cart.store.area}{bill && <> · {bill.distance_km} km · delivery in ~{bill.eta_mins} min</>}</div>
               </div>
-              <Link to={`/store/${cart.store.id}`} className="link-strong small">+ Add more</Link>
+              <div className="row-gap">
+                <Link to={`/store/${cart.store.id}`} className="link-strong small">+ Add more</Link>
+                <button
+                  className="link-btn small muted"
+                  onClick={async () => (await confirm({ title: 'Empty cart?', message: 'All items will be removed from your cart.', confirmLabel: 'Empty cart', danger: true })) && clearCart()}
+                >
+                  Clear
+                </button>
+              </div>
             </div>
+            {priceNote && <div className="note warn small"><Icon name="alert" size={16} /> Some prices changed since you added them. Your cart shows the latest prices.</div>}
             <div className="list">
               {cart.items.map((i) => (
                 <div key={i.medicine_id} className="cart-item">
+                  <MedIcon form={i.form} size={40} />
                   <div className="grow">
                     <div className="med-name">{i.name} {i.rx_required && <RxBadge />}</div>
                     <div className="muted small">{i.pack_size}</div>
@@ -140,14 +155,14 @@ export default function Cart() {
                   <select value={cart.prescriptionId || ''} onChange={(e) => setCartPrescription(e.target.value ? Number(e.target.value) : null)}>
                     <option value="">Choose an uploaded prescription</option>
                     {rxList.map((p) => (
-                      <option key={p.id} value={p.id}>#{p.id} · {p.original_name || 'prescription'}</option>
+                      <option key={p.id} value={p.id}>#{p.id} · {p.doctor_name || p.original_name || 'prescription'}{p.created_at ? ` · ${fmtDate(p.created_at)}` : ''}</option>
                     ))}
                   </select>
                 )}
                 <button className="btn btn-ghost btn-sm" onClick={() => (user ? fileRef.current.click() : nav('/login?next=/cart'))} disabled={rxUploading}>
                   {rxUploading ? 'Uploading…' : 'Upload new'}
                 </button>
-                <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => uploadRx(e.target.files[0])} />
+                <input ref={fileRef} type="file" accept="image/*,application/pdf" hidden onChange={(e) => { uploadRx(e.target.files[0]); e.target.value = ''; }} />
               </div>
             </div>
           )}
