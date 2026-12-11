@@ -4,14 +4,19 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node --watch --disable-warning=ExperimentalWarning src/index.js",
-    "start": "node --disable-warning=ExperimentalWarning src/index.js",
-    "reset-db": "node --disable-warning=ExperimentalWarning src/reset.js"
+    "dev": "node --watch --env-file-if-exists=.env --disable-warning=ExperimentalWarning src/index.js",
+    "start": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning src/index.js",
+    "reset-db": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning src/reset.js"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.20.0",
     "cors": "^2.8.6",
     "express": "^5.3.0",
     "multer": "^2.5.0",
-    "tesseract.js": "^7.0.0"
+    "tesseract.js": "^7.0.0",
+    "zod": "^4.6.7"
+  },
+  "engines": {
+    "node": ">=22.13"
   }
 }

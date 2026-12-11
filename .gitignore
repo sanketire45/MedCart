@@ -4,3 +4,4 @@ server/data/
 server/uploads/
 .DS_Store
 .claude/
+.env

@@ -130,6 +130,22 @@ CREATE TABLE IF NOT EXISTS order_events (
 );
 `);
 
+// Lightweight migrations: add columns introduced after the first release
+function addColumn(table, column, definition) {
+  const exists = db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column);
+  if (!exists) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+addColumn('prescriptions', 'mime_type', 'TEXT');
+addColumn('prescriptions', 'engine', 'TEXT'); // 'ai' (vision model) or 'ocr' (tesseract)
+addColumn('prescriptions', 'items_json', 'TEXT'); // detected medicines, for refills
+addColumn('prescriptions', 'doctor_name', 'TEXT');
+addColumn('prescriptions', 'patient_name', 'TEXT');
+addColumn('prescriptions', 'rx_date', 'TEXT');
+addColumn('prescriptions', 'notes', 'TEXT');
+addColumn('orders', 'rating', 'INTEGER');
+addColumn('orders', 'review', 'TEXT');
+addColumn('orders', 'status_note', 'TEXT'); // e.g. reason for rejection
+
 /** Run fn inside a transaction; rolls back if it throws. */
 export function tx(fn) {
   db.exec('BEGIN');

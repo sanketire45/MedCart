@@ -188,16 +188,58 @@ export function parsePrescription(text) {
     }
     const med = m.medicine;
     const dosage = parseDosage(line);
-    let qty = 1;
-    if (dosage?.per_day && dosage?.days && med.pack_units) {
-      qty = Math.max(1, Math.min(10, Math.ceil((dosage.per_day * dosage.days) / med.pack_units)));
-    }
+    const qty = packsNeeded(med, dosage?.per_day, dosage?.days);
     const existing = byId.get(med.id);
     if (!existing || existing.confidence < m.confidence) {
       byId.set(med.id, { medicine: med, line, confidence: m.confidence, dosage, qty });
     }
   }
   return { items: [...byId.values()], unmatched };
+}
+
+/** Strips needed for perDay x days doses (1 when unknown, capped at 10). */
+export function packsNeeded(med, perDay, days) {
+  if (!perDay || !days || !med.pack_units) return 1;
+  return Math.max(1, Math.min(10, Math.ceil((perDay * days) / med.pack_units)));
+}
+
+const FORM_PREFIX = { tablet: 'Tab', capsule: 'Cap', syrup: 'Syp', suspension: 'Susp', injection: 'Inj', drops: 'Drops', ointment: 'Oint', cream: 'Cream', gel: 'Gel' };
+
+/**
+ * Maps structured medicines read by the vision model onto catalog products.
+ * Returns the same shape as parsePrescription(), plus a plain-text version for editing.
+ */
+export function mapAiMedicines(medicines) {
+  const byId = new Map();
+  const unmatched = [];
+  const textLines = [];
+  for (const m of medicines) {
+    const num = m.strength?.match(/\d+(?:\.\d+)?/)?.[0];
+    // skip the strength when the name already carries it ("Dolo 650" + "650 mg")
+    const strength = m.strength && !(num && m.name.includes(num)) ? m.strength.replace(/\s+/g, '') : '';
+    const query = [FORM_PREFIX[m.form] || '', m.name, strength].filter(Boolean).join(' ');
+    const dosageText = [m.dosage, m.duration_days ? `${m.duration_days} days` : null, m.instructions].filter(Boolean).join(' · ');
+    textLines.push([query, m.dosage, m.duration_days ? `x ${m.duration_days} days` : ''].filter(Boolean).join(' '));
+
+    const match = matchLine(query) || matchLine(m.name);
+    if (!match) {
+      unmatched.push(query);
+      continue;
+    }
+    const med = match.medicine;
+    // the AI's own certainty caps the match confidence, so unsure readings get flagged for review
+    const aiCap = { high: 1, medium: 0.85, low: 0.6 }[m.confidence] ?? 0.85;
+    const item = {
+      medicine: med,
+      line: m.raw_text || query,
+      confidence: Math.min(match.confidence, aiCap),
+      dosage: dosageText ? { text: dosageText, per_day: m.times_per_day, days: m.duration_days } : null,
+      qty: packsNeeded(med, m.times_per_day, m.duration_days),
+    };
+    const existing = byId.get(med.id);
+    if (!existing || existing.confidence < item.confidence) byId.set(med.id, item);
+  }
+  return { items: [...byId.values()], unmatched, text: textLines.join('\n') };
 }
 
 /** Fuzzy "did you mean" search for the search box when nothing matched literally. */
