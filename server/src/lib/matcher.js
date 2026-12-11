@@ -69,7 +69,8 @@ export function invalidateMatcherIndex() {
 function getIndex() {
   if (!index) {
     index = db.prepare('SELECT * FROM medicines').all().map((m) => {
-      const brandSource = m.brand || m.generic_name;
+      // products without a brand (generics, items owners add) are matched by their own name
+      const brandSource = m.brand || m.name;
       return {
         med: m,
         brandWords: keyWords(brandSource),
