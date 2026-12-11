@@ -184,6 +184,15 @@ export default function Home() {
           </section>
         )}
 
+        <Link to="/register-store" className="card pad partner-banner">
+          <div className="pb-icon"><Icon name="store" size={26} /></div>
+          <div className="grow">
+            <b>Own a medical store?</b>
+            <div className="muted small">Find it on the map, tick what you stock and start getting orders from your neighbourhood. Takes about 5 minutes.</div>
+          </div>
+          <span className="btn btn-primary btn-sm">Register your pharmacy <Icon name="chevron" size={14} /></span>
+        </Link>
+
         <section className="section why">
           <div><Icon name="rupee" size={26} /><h3>Transparent prices</h3><p>See every pharmacy's price side by side. No more paying full MRP by default.</p></div>
           <div><Icon name="swap" size={26} /><h3>Generic substitutes</h3><p>Same salt, same strength, often 50–80% cheaper. We show them right next to the brand.</p></div>

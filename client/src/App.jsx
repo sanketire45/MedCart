@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import Header, { BottomNav } from './components/Header.jsx';
 import { Empty, GlobalOverlays, Spinner } from './components/ui.jsx';
@@ -14,6 +14,8 @@ import OrderDetail from './pages/OrderDetail.jsx';
 import Login from './pages/Login.jsx';
 import Partner from './pages/Partner.jsx';
 import Account from './pages/Account.jsx';
+// the map library is only loaded on the registration page
+const RegisterStore = lazy(() => import('./pages/RegisterStore.jsx'));
 
 /** Redirects to /login (and back afterwards) when not signed in. */
 function RequireAuth({ children }) {
@@ -57,6 +59,7 @@ export default function App() {
           <Route path="/account" element={<RequireAuth><Account /></RequireAuth>} />
           <Route path="/login" element={<Login />} />
           <Route path="/partner" element={<RequireAuth><Partner /></RequireAuth>} />
+          <Route path="/register-store" element={<Suspense fallback={<Spinner />}><RegisterStore /></Suspense>} />
           <Route path="*" element={<NotFound />} />
         </Routes>
       </main>
@@ -75,7 +78,7 @@ export default function App() {
           <div>
             <b>For pharmacies</b>
             <Link to="/partner">Partner dashboard</Link>
-            <Link to="/login?role=partner">List your pharmacy</Link>
+            <Link to="/register-store">Register your pharmacy</Link>
           </div>
           <div className="muted small">
             Demo build for local development. Prices and stores are sample data. Always follow your doctor's advice.

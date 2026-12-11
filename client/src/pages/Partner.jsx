@@ -1,9 +1,10 @@
 // Pharmacy partner dashboard: live orders, inventory & prices, store details.
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api, fetchFileUrl, qs } from '../api.js';
 import { Empty, Icon, Modal, RxBadge, SkeletonList, Spinner } from '../components/ui.jsx';
 import { useApp } from '../context/AppContext.jsx';
-import { fmtDate, inr, parseDate, STATUS_LABEL } from '../utils.js';
+import { fmtDate, inr, parseDate, prepareUpload, STATUS_LABEL } from '../utils.js';
 
 const NEXT_ACTIONS = {
   placed: [['accepted', 'Accept'], ['rejected', 'Reject']],
@@ -161,13 +162,15 @@ function OrdersPanel({ storeId, onChange }) {
   );
 }
 
-function NewMedicineForm({ categories, onCreated }) {
+/** onSubmit(fields) replaces the API call (used during sign-up, before the user is a partner). */
+export function NewMedicineForm({ categories, onCreated, onSubmit }) {
   const [f, setF] = useState({ name: '', brand: '', generic_name: '', manufacturer: '', category: categories[0], form: 'tablet', pack_size: '', pack_units: '', mrp: '', rx_required: false });
   const [error, setError] = useState(null);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value });
   async function submit(e) {
     e.preventDefault();
     try {
+      if (onSubmit) return onCreated(await onSubmit(f));
       const d = await api('/owner/medicines', { method: 'POST', body: f });
       onCreated(d.medicine);
     } catch (err) {
@@ -324,6 +327,173 @@ function InventoryPanel({ storeId }) {
   );
 }
 
+const CSV_TEMPLATE = 'Item Name,Qty,Free,MRP\nDolo 650 Tablet,20,2,34\nPan 40 Tablet,10,0,155\nAzithral 500 Tablet,5,0,119\n';
+const discountedPrice = (mrp, pct) => Math.min(mrp, Math.max(0.5, Math.round(mrp * (1 - (Number(pct) || 0) / 100) * 2) / 2));
+
+function DiscountCard({ store, onChange }) {
+  const { showToast, confirm } = useApp();
+  const [d, setD] = useState(String(store.discount_pct ?? 10));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+
+  async function apply(all) {
+    if (all) {
+      const ok = await confirm({
+        title: `Set every price to ${d}% off MRP?`,
+        message: `This replaces the prices of all ${store.item_count} products in ${store.name}, including ones you set by hand.`,
+        confirmLabel: 'Re-price everything',
+      });
+      if (!ok) return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api(`/owner/stores/${store.id}/discount`, { method: 'POST', body: { discount_pct: d, apply_to_all: all } });
+      showToast(all ? `Updated ${r.updated} prices` : 'Default discount saved');
+      onChange?.();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="card pad">
+      <h3><Icon name="rupee" size={18} /> Store-wide discount</h3>
+      <p className="muted small">Used for new products and bill imports. Re-price everything to match it in one go.</p>
+      <div className="discount-row">
+        <input type="range" min="0" max="30" step="1" value={d} onChange={(e) => setD(e.target.value)} aria-label="Discount percent" />
+        <b className="discount-val">{d}% off</b>
+      </div>
+      <div className="muted small">MRP ₹100 → {inr(discountedPrice(100, d))} · MRP ₹250 → {inr(discountedPrice(250, d))}</div>
+      {error && <div className="note error">{error}</div>}
+      <div className="row-gap mt-s">
+        <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => apply(true)}>Re-price all {store.item_count} products</button>
+        <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => apply(false)}>Only use for new products</button>
+      </div>
+    </div>
+  );
+}
+
+function ImportCard({ store, onChange }) {
+  const { meta, showToast } = useApp();
+  const fileRef = useRef(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const [res, setRes] = useState(null);
+  const [rows, setRows] = useState([]);
+  const [mode, setMode] = useState('add');
+
+  async function upload(file) {
+    if (!file) return;
+    setBusy(true);
+    setError(null);
+    setRes(null);
+    try {
+      const isCsv = /\.csv$/i.test(file.name) || /csv|text\/plain/.test(file.type);
+      const form = new FormData();
+      form.append('file', isCsv ? file : await prepareUpload(file), file.name);
+      const r = await api(`/owner/stores/${store.id}/import`, { method: 'POST', form });
+      setRes(r);
+      setRows(r.items.map((it) => ({ ...it, include: true })));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+      if (fileRef.current) fileRef.current.value = '';
+    }
+  }
+
+  async function applyRows() {
+    const items = rows.filter((r) => r.include).map((r) => ({ medicine_id: r.medicine.id, qty: r.qty, price: r.price }));
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api(`/owner/stores/${store.id}/import/apply`, { method: 'POST', body: { mode, items } });
+      showToast(`Stock updated: ${r.updated} changed, ${r.added} new`);
+      setRes(null);
+      setRows([]);
+      onChange?.();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const edit = (i, patch) => setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const engineLabel = { ai: 'Read by AI', ocr: 'Scanned text (check carefully)', csv: 'CSV file' };
+
+  return (
+    <div className="card pad">
+      <h3><Icon name="camera" size={18} /> Update stock from a bill or file</h3>
+      <p className="muted small">
+        Upload a photo or PDF of a distributor bill, or a CSV exported from your billing software (Marg, Busy, Tally or Excel).
+        {meta?.aiReading ? ' Bills are read by AI, so handwritten quantities work too.' : ' Printed bills work best. Add an AI key on the server to read handwritten bills.'}
+      </p>
+      <div className="row-gap">
+        <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => fileRef.current?.click()}>
+          <Icon name="upload" size={14} /> {busy && !res ? 'Reading…' : 'Upload bill or CSV'}
+        </button>
+        <a className="link-strong small" href={`data:text/csv;charset=utf-8,${encodeURIComponent(CSV_TEMPLATE)}`} download="medcart-stock-template.csv">Download CSV template</a>
+        <input ref={fileRef} type="file" hidden accept="image/jpeg,image/png,image/webp,application/pdf,.csv,text/csv" onChange={(e) => upload(e.target.files?.[0])} />
+      </div>
+      {busy && !res && <Spinner label="Reading your bill…" />}
+      {error && <div className="note error">{error}</div>}
+
+      {res && (
+        <div className="import-review">
+          <div className="section-head mt-s">
+            <div>
+              <b>{rows.length} products found</b> <span className="badge badge-best">{engineLabel[res.engine]}</span>
+              <div className="muted small">Check the quantities and prices, then apply.</div>
+            </div>
+            <select value={mode} onChange={(e) => setMode(e.target.value)} aria-label="How to apply quantities">
+              <option value="add">Add to current stock (new purchase)</option>
+              <option value="set">Replace stock (stock count)</option>
+            </select>
+          </div>
+          {res.note && <div className="note warn">{res.note}</div>}
+          {rows.length > 0 && (
+            <div className="table-wrap">
+              <table className="table">
+                <thead><tr><th /><th>Product</th><th>Now</th><th>Qty</th><th>Price</th></tr></thead>
+                <tbody>
+                  {rows.map((r, i) => (
+                    <tr key={r.medicine.id} className={r.include ? '' : 'dim'}>
+                      <td><input type="checkbox" checked={r.include} onChange={(e) => edit(i, { include: e.target.checked })} aria-label={`Include ${r.medicine.name}`} /></td>
+                      <td>
+                        <div className="med-name">{r.medicine.name} {r.confidence < 0.8 && <span className="badge badge-warn">Check</span>}</div>
+                        <div className="muted small">Read as: {r.line} · MRP {inr(r.medicine.mrp)}</div>
+                      </td>
+                      <td className="muted">{r.current_stock ?? 'new'}</td>
+                      <td><input className="num" value={r.qty} onChange={(e) => edit(i, { qty: e.target.value })} inputMode="numeric" /></td>
+                      <td><input className="num" value={r.price} onChange={(e) => edit(i, { price: e.target.value })} inputMode="decimal" /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {res.unmatched.length > 0 && (
+            <div className="note warn">
+              <Icon name="alert" size={16} />
+              <span>Not in our catalog yet: {res.unmatched.join(', ')}. Add them under Inventory → “Product not in catalog?”.</span>
+            </div>
+          )}
+          <div className="row-gap mt-s">
+            <button className="btn btn-primary" disabled={busy || !rows.some((r) => r.include)} onClick={applyRows}>
+              Apply to {rows.filter((r) => r.include).length} products
+            </button>
+            <button className="btn btn-ghost" onClick={() => { setRes(null); setRows([]); }}>Discard</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function StoreForm({ store, onSaved }) {
   const { meta } = useApp();
   const [f, setF] = useState(
@@ -349,7 +519,7 @@ function StoreForm({ store, onSaved }) {
 
   return (
     <form className="card pad grid-form" onSubmit={submit}>
-      <h3 className="span2">{store ? 'Store details' : 'Register a new pharmacy'}</h3>
+      <h3 className="span2">Store details</h3>
       <label className="field span2"><span>Pharmacy name *</span><input value={f.name} onChange={set('name')} /></label>
       <label className="field span2"><span>Address *</span><input value={f.address} onChange={set('address')} placeholder="Shop no., street, landmark" /></label>
       <label className="field"><span>Area</span><input value={f.area} onChange={set('area')} /></label>
@@ -379,7 +549,7 @@ function StoreForm({ store, onSaved }) {
 }
 
 export default function Partner() {
-  const { user, setUser } = useApp();
+  const { user } = useApp();
   const [stores, setStores] = useState(null);
   const [storeId, setStoreId] = useState(null);
   const [tab, setTab] = useState('orders');
@@ -390,7 +560,6 @@ export default function Partner() {
         setStores(d.stores);
         // open the store that has live orders first
         setStoreId((cur) => cur ?? d.stores.find((s) => s.active_orders)?.id ?? d.stores[0]?.id ?? null);
-        if (!d.stores.length) setTab('new');
       }),
     []
   );
@@ -405,25 +574,32 @@ export default function Partner() {
           <Icon name="store" size={40} />
           <h1>List your pharmacy on medcart</h1>
           <p className="muted">Reach customers in your neighbourhood, get orders on your phone, and set your own prices.</p>
-          <button
-            className="btn btn-primary"
-            onClick={() => api('/owner/become-partner', { method: 'POST' }).then(() => setUser({ ...user, role: 'store_owner' }))}
-          >
-            Become a partner
-          </button>
+          <Link to="/register-store?start=1" className="btn btn-primary">Register your pharmacy</Link>
         </div>
       </div>
     );
   }
   if (!stores) return <Spinner />;
   const store = stores.find((s) => s.id === storeId);
+  if (!stores.length) {
+    return (
+      <div className="container page narrow">
+        <div className="card pad center partner-cta">
+          <Icon name="store" size={40} />
+          <h1>Add your first pharmacy</h1>
+          <p className="muted">Find your store on the map, confirm your licence and pick what you stock.</p>
+          <Link to="/register-store?start=1" className="btn btn-primary">Register your pharmacy</Link>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="container page">
       <div className="partner-head">
         <h1 className="page-title">Partner dashboard</h1>
         {stores.length > 0 && (
-          <select value={storeId ?? ''} onChange={(e) => { setStoreId(Number(e.target.value)); if (tab === 'new') setTab('orders'); }}>
+          <select value={storeId ?? ''} onChange={(e) => setStoreId(Number(e.target.value))}>
             {stores.map((s) => (
               <option key={s.id} value={s.id}>{s.name} — {s.area}{s.active_orders ? ` (${s.active_orders} active)` : ''}</option>
             ))}
@@ -431,25 +607,25 @@ export default function Partner() {
         )}
       </div>
       <div className="tabs">
-        {store && [['orders', 'Orders'], ['inventory', 'Inventory & prices'], ['settings', 'Store details']].map(([k, l]) => (
+        {store && [['orders', 'Orders'], ['inventory', 'Inventory & prices'], ['bulk', 'Bulk update'], ['settings', 'Store details']].map(([k, l]) => (
           <button key={k} className={tab === k ? 'active' : ''} onClick={() => setTab(k)}>{l}</button>
         ))}
-        <button className={tab === 'new' ? 'active' : ''} onClick={() => setTab('new')}>+ Add pharmacy</button>
+        <Link to="/register-store?start=1" className="tab-link">+ Add pharmacy</Link>
       </div>
-      {store && !store.is_open && tab !== 'new' && <div className="note warn">{store.name} is marked closed — customers can't order. Change this in Store details.</div>}
+      {store && !store.is_open && <div className="note warn">{store.name} is marked closed — customers can't order. Change this in Store details.</div>}
+      {store && !store.verified && (
+        <div className="note warn"><Icon name="shield" size={16} /> Licence {store.license_no || ''} is pending verification. Your store is live; the “Licence verified” badge appears once it’s checked.</div>
+      )}
 
       {tab === 'orders' && store && <OrdersPanel key={store.id} storeId={store.id} onChange={loadStores} />}
       {tab === 'inventory' && store && <InventoryPanel key={store.id} storeId={store.id} />}
-      {tab === 'settings' && store && <StoreForm key={store.id} store={store} onSaved={() => loadStores()} />}
-      {tab === 'new' && (
-        <StoreForm
-          onSaved={(s) => {
-            loadStores();
-            setStoreId(s.id);
-            setTab('inventory');
-          }}
-        />
+      {tab === 'bulk' && store && (
+        <div className="bulk-grid" key={store.id}>
+          <DiscountCard store={store} onChange={loadStores} />
+          <ImportCard store={store} onChange={loadStores} />
+        </div>
       )}
+      {tab === 'settings' && store && <StoreForm key={store.id} store={store} onSaved={() => loadStores()} />}
     </div>
   );
 }

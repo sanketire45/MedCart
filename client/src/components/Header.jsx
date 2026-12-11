@@ -171,7 +171,7 @@ function UserMenu() {
           <Link to="/account"><Icon name="user" size={16} /> Account & addresses</Link>
           <Link to="/orders"><Icon name="file" size={16} /> My orders</Link>
           <Link to="/account#prescriptions"><Icon name="file" size={16} /> My prescriptions</Link>
-          <Link to="/partner"><Icon name="store" size={16} /> {user.role === 'store_owner' ? 'Partner dashboard' : 'List your pharmacy'}</Link>
+          <Link to={user.role === 'store_owner' ? '/partner' : '/register-store'}><Icon name="store" size={16} /> {user.role === 'store_owner' ? 'Partner dashboard' : 'Register your pharmacy'}</Link>
           <button onClick={() => { logout(); nav('/'); }}><Icon name="x" size={16} /> Log out</button>
         </div>
       )}
