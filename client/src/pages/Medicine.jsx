@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api, qs } from '../api.js';
-import { AddButton, Empty, GenericBadge, Icon, RxBadge, Spinner } from '../components/ui.jsx';
+import { AddButton, Empty, GenericBadge, Icon, MedIcon, RxBadge, SkeletonList } from '../components/ui.jsx';
 import { useApp } from '../context/AppContext.jsx';
 import { inr, pctOff } from '../utils.js';
 
@@ -18,7 +18,7 @@ export default function Medicine() {
   }, [id, location]);
 
   if (error) return <div className="container page"><Empty title={error} /></div>;
-  if (!data) return <Spinner />;
+  if (!data) return <div className="container page"><SkeletonList rows={4} /></div>;
   const { medicine: m, offers, substitutes } = data;
   const inStock = offers.filter((o) => o.stock > 0);
   const low = inStock[0]?.price;
@@ -26,9 +26,9 @@ export default function Medicine() {
   const cheaperSubs = substitutes.filter((s) => s.min_price != null && (low == null || s.min_price < low));
 
   return (
-    <div className="container page">
+    <div className="container page med-layout">
       <div className="med-hero card">
-        <div className="pill-art"><Icon name="plus" size={34} /></div>
+        <MedIcon form={m.form} size={96} />
         <div className="grow">
           <h1>{m.name}</h1>
           <div className="med-tags">
@@ -68,7 +68,8 @@ export default function Medicine() {
         </div>
       )}
 
-      <h2 className="mt">Compare prices at {offers.length} nearby {offers.length === 1 ? 'pharmacy' : 'pharmacies'}</h2>
+      <section className="offers">
+      <h2>Compare prices at {offers.length} nearby {offers.length === 1 ? 'pharmacy' : 'pharmacies'}</h2>
       {offers.length === 0 ? (
         <Empty icon="store" title="Not stocked by pharmacies near you">Try a substitute above or change your location.</Empty>
       ) : (
@@ -91,6 +92,7 @@ export default function Medicine() {
           ))}
         </div>
       )}
+      </section>
     </div>
   );
 }

@@ -1,7 +1,7 @@
 // Pharmacy partner dashboard: live orders, inventory & prices, store details.
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, fetchFileUrl, qs } from '../api.js';
-import { Empty, Icon, Modal, RxBadge, Spinner } from '../components/ui.jsx';
+import { Empty, Icon, Modal, RxBadge, SkeletonList, Spinner } from '../components/ui.jsx';
 import { useApp } from '../context/AppContext.jsx';
 import { fmtDate, inr, parseDate, STATUS_LABEL } from '../utils.js';
 
@@ -12,24 +12,59 @@ const NEXT_ACTIONS = {
   out_for_delivery: [['delivered', 'Mark delivered']],
 };
 const ACTIVE = ['placed', 'accepted', 'packed', 'out_for_delivery'];
+const REJECT_REASONS = ['Medicine out of stock', 'Prescription is not valid or unclear', 'Store closing / no delivery staff', 'Address outside delivery area'];
+
+/** Short two-tone chime for new orders (no audio file needed). */
+function chime() {
+  try {
+    const ctx = new AudioContext();
+    [880, 1320].forEach((f, i) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.frequency.value = f;
+      g.gain.setValueAtTime(0.15, ctx.currentTime + i * 0.18);
+      g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.18 + 0.3);
+      o.connect(g).connect(ctx.destination);
+      o.start(ctx.currentTime + i * 0.18);
+      o.stop(ctx.currentTime + i * 0.18 + 0.3);
+    });
+  } catch {
+    /* audio not allowed until the user interacts with the page */
+  }
+}
 
 function OrdersPanel({ storeId, onChange }) {
   const [orders, setOrders] = useState(null);
   const [tab, setTab] = useState('active');
   const [rxUrl, setRxUrl] = useState(null);
   const [error, setError] = useState(null);
+  const [rejecting, setRejecting] = useState(null);
+  const [reason, setReason] = useState(REJECT_REASONS[0]);
+  const seen = useRef(null);
 
-  const load = useCallback(() => api(`/owner/orders?${qs({ store_id: storeId })}`).then((d) => setOrders(d.orders)), [storeId]);
+  const load = useCallback(
+    () =>
+      api(`/owner/orders?${qs({ store_id: storeId })}`).then((d) => {
+        const newIds = d.orders.filter((o) => o.status === 'placed').map((o) => o.id);
+        // alert when an order arrives that we haven't seen yet
+        if (seen.current && newIds.some((id) => !seen.current.has(id))) chime();
+        seen.current = new Set(newIds);
+        document.title = newIds.length ? `(${newIds.length}) New order · MedCart Partner` : 'MedCart Partner';
+        setOrders(d.orders);
+      }),
+    [storeId]
+  );
+  useEffect(() => () => { document.title = 'MedCart — Medicines from nearby pharmacies'; }, []);
   useEffect(() => {
     load();
     const t = setInterval(load, 5000); // new orders show up automatically
     return () => clearInterval(t);
   }, [load]);
 
-  async function move(order, status) {
+  async function move(order, status, note) {
     setError(null);
     try {
-      await api(`/owner/orders/${order.id}`, { method: 'PATCH', body: { status } });
+      await api(`/owner/orders/${order.id}`, { method: 'PATCH', body: { status, note } });
       await load();
       onChange?.();
     } catch (e) {
@@ -37,7 +72,7 @@ function OrdersPanel({ storeId, onChange }) {
     }
   }
 
-  if (!orders) return <Spinner />;
+  if (!orders) return <SkeletonList rows={3} />;
   const shown = orders.filter((o) => (tab === 'active' ? ACTIVE.includes(o.status) : !ACTIVE.includes(o.status)));
   const today = new Date().toDateString();
   const todays = orders.filter((o) => parseDate(o.created_at).toDateString() === today);
@@ -71,6 +106,8 @@ function OrdersPanel({ storeId, onChange }) {
               </div>
               <div className="small">{o.items.map((i) => `${i.name} × ${i.qty}`).join(', ')}</div>
               <div className="muted small">{o.delivery_address} · {o.payment_method === 'cod' ? 'Cash' : 'UPI'} on delivery</div>
+              {o.status_note && <div className="small muted">Note: {o.status_note}</div>}
+              {o.rating && <div className="small">Customer rating: {'★'.repeat(o.rating)}{o.review ? ` · “${o.review}”` : ''}</div>}
               <div className="row-gap mt-s">
                 {o.prescription_id && (
                   <button className="btn btn-ghost btn-sm" onClick={() => fetchFileUrl(`/prescriptions/${o.prescription_id}/file`).then(setRxUrl).catch((e) => setError(e.message))}>
@@ -78,12 +115,42 @@ function OrdersPanel({ storeId, onChange }) {
                   </button>
                 )}
                 {(NEXT_ACTIONS[o.status] || []).map(([s, label]) => (
-                  <button key={s} className={`btn btn-sm ${s === 'rejected' ? 'btn-danger' : 'btn-primary'}`} onClick={() => move(o, s)}>{label}</button>
+                  <button
+                    key={s}
+                    className={`btn btn-sm ${s === 'rejected' ? 'btn-danger' : 'btn-primary'}`}
+                    onClick={() => (s === 'rejected' ? setRejecting(o) : move(o, s))}
+                  >
+                    {label}
+                  </button>
                 ))}
               </div>
             </div>
           ))}
         </div>
+      )}
+      {rejecting && (
+        <Modal
+          title={`Reject order #${rejecting.id}?`}
+          onClose={() => setRejecting(null)}
+          actions={
+            <>
+              <button className="btn btn-ghost" onClick={() => setRejecting(null)}>Back</button>
+              <button className="btn btn-danger-solid" disabled={!reason.trim()} onClick={() => { move(rejecting, 'rejected', reason); setRejecting(null); }}>
+                Reject order
+              </button>
+            </>
+          }
+        >
+          <p className="small muted">The customer will see this reason. Stock is returned to your inventory.</p>
+          <div className="reason-list">
+            {REJECT_REASONS.map((r) => (
+              <label key={r} className={`radio ${reason === r ? 'active' : ''}`}>
+                <input type="radio" checked={reason === r} onChange={() => setReason(r)} /> {r}
+              </label>
+            ))}
+          </div>
+          <input className="mt-s" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Or type a reason" />
+        </Modal>
       )}
       {rxUrl && (
         <Modal title="Prescription" onClose={() => setRxUrl(null)}>
@@ -126,7 +193,8 @@ function NewMedicineForm({ categories, onCreated }) {
 }
 
 function InventoryPanel({ storeId }) {
-  const { meta, showToast } = useApp();
+  const { meta, showToast, confirm } = useApp();
+  const [lowOnly, setLowOnly] = useState(false);
   const [items, setItems] = useState(null);
   const [edits, setEdits] = useState({});
   const [filter, setFilter] = useState('');
@@ -159,14 +227,18 @@ function InventoryPanel({ storeId }) {
   }
 
   async function removeItem(m) {
-    if (!window.confirm(`Remove ${m.name} from your store?`)) return;
+    const ok = await confirm({ title: `Remove ${m.name}?`, message: 'Customers will no longer see this product in your store.', confirmLabel: 'Remove', danger: true });
+    if (!ok) return;
     await api(`/owner/stores/${storeId}/inventory/${m.id}`, { method: 'DELETE' });
     load();
   }
 
-  if (!items) return <Spinner />;
+  if (!items) return <SkeletonList rows={5} />;
   const listed = new Set(items.map((i) => i.id));
-  const shown = items.filter((i) => !filter || `${i.name} ${i.generic_name}`.toLowerCase().includes(filter.toLowerCase()));
+  const lowCount = items.filter((i) => i.stock <= 5).length;
+  const shown = items.filter(
+    (i) => (!lowOnly || i.stock <= 5) && (!filter || `${i.name} ${i.generic_name}`.toLowerCase().includes(filter.toLowerCase()))
+  );
 
   return (
     <>
@@ -210,7 +282,12 @@ function InventoryPanel({ storeId }) {
       <div className="card">
         <div className="table-tools">
           <b>{items.length} products listed</b>
-          <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter…" />
+          <div className="row-gap">
+            {lowCount > 0 && (
+              <label className="toggle-chip warn"><input type="checkbox" checked={lowOnly} onChange={(e) => setLowOnly(e.target.checked)} /> Low stock ({lowCount})</label>
+            )}
+            <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter…" />
+          </div>
         </div>
         <div className="table-wrap">
           <table className="table">
@@ -224,7 +301,7 @@ function InventoryPanel({ storeId }) {
                 const stock = e.stock ?? m.stock;
                 const dirty = e.price !== undefined || e.stock !== undefined;
                 return (
-                  <tr key={m.id} className={m.stock === 0 ? 'oos-row' : ''}>
+                  <tr key={m.id} className={m.stock === 0 ? 'oos-row' : m.stock <= 5 ? 'low-row' : ''}>
                     <td>
                       <div className="med-name">{m.name} {!!m.rx_required && <RxBadge />}</div>
                       <div className="muted small">{m.generic_name}</div>
