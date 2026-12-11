@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useApp } from '../context/AppContext.jsx';
+import { safeNext } from '../utils.js';
 
 export default function Login() {
   const { login } = useApp();
@@ -19,7 +20,7 @@ export default function Login() {
     setError(null);
     try {
       const user = await login({ phone, name, role });
-      nav(params.get('next') || (user.role === 'store_owner' && role === 'store_owner' ? '/partner' : '/'), { replace: true });
+      nav(safeNext(params.get('next')) || (user.role === 'store_owner' && role === 'store_owner' ? '/partner' : '/'), { replace: true });
     } catch (err) {
       if (err.data?.needName) setNeedName(true);
       setError(err.message);
