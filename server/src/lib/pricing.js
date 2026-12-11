@@ -94,3 +94,9 @@ export function priceOrder({ store_id, items, lat, lng }) {
     rx_required: lines.some((l) => l.rx_required),
   };
 }
+
+/** Selling price for a store-wide discount on MRP, rounded to 50 paise and never above MRP. */
+export function discountedPrice(mrp, discountPct) {
+  const d = Math.min(50, Math.max(0, Number(discountPct) || 0));
+  return Math.min(mrp, Math.max(0.5, Math.round(mrp * (1 - d / 100) * 2) / 2));
+}

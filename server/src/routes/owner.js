@@ -20,7 +20,7 @@ function ownStore(req, id) {
   return store;
 }
 
-function storeFields(body) {
+export function storeFields(body) {
   const f = {
     name: String(body.name || '').trim(),
     address: String(body.address || '').trim(),
@@ -58,8 +58,8 @@ router.post('/owner/stores', (req, res) => {
   const f = storeFields(req.body);
   const id = db
     .prepare(
-      `INSERT INTO stores (owner_id, name, address, area, city, pincode, phone, license_no, lat, lng, open_time, close_time, prep_mins, is_open, rating, rating_count)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 4.0, 0)`
+      `INSERT INTO stores (owner_id, name, address, area, city, pincode, phone, license_no, lat, lng, open_time, close_time, prep_mins, is_open, rating, rating_count, verified)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 4.0, 0, 0)`
     )
     .run(req.user.id, f.name, f.address, f.area, f.city, f.pincode, f.phone, f.license_no, f.lat, f.lng, f.open_time, f.close_time, f.prep_mins, f.is_open)
     .lastInsertRowid;
@@ -109,21 +109,25 @@ router.delete('/owner/stores/:id/inventory/:medicineId', (req, res) => {
   res.json({ ok: true });
 });
 
-// Add a product that's missing from the shared catalog
-router.post('/owner/medicines', (req, res) => {
-  const b = req.body;
-  const name = String(b.name || '').trim();
-  const generic = String(b.generic_name || '').trim();
+/** Adds a product to the shared catalog and returns its id (caller refreshes the matcher index). */
+export function insertMedicine(b) {
+  const name = String(b.name || '').trim().slice(0, 120);
+  const generic = String(b.generic_name || '').trim().slice(0, 200);
   const mrp = parseFloat(b.mrp);
-  if (!name || !generic || !(mrp > 0)) throw new HttpError(400, 'Name, composition and MRP are required');
-  const id = db
+  if (!name || !generic || !(mrp > 0 && mrp < 100000)) throw new HttpError(400, `${name || 'New product'}: name, composition and MRP are required`);
+  return Number(db
     .prepare(
       `INSERT INTO medicines (name, brand, generic_name, manufacturer, category, form, pack_size, pack_units, mrp, rx_required, is_generic)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(name, b.brand?.trim() || null, generic, b.manufacturer?.trim() || null, b.category || null, b.form || 'tablet',
       b.pack_size?.trim() || null, parseInt(b.pack_units, 10) || null, mrp, b.rx_required ? 1 : 0, b.is_generic ? 1 : 0)
-    .lastInsertRowid;
+    .lastInsertRowid);
+}
+
+// Add a product that's missing from the shared catalog
+router.post('/owner/medicines', (req, res) => {
+  const id = insertMedicine(req.body);
   invalidateMatcherIndex();
   res.status(201).json({ medicine: db.prepare('SELECT * FROM medicines WHERE id = ?').get(id) });
 });

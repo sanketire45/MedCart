@@ -10,6 +10,7 @@ import catalogRoutes from './routes/catalog.js';
 import prescriptionRoutes from './routes/prescriptions.js';
 import orderRoutes from './routes/orders.js';
 import ownerRoutes from './routes/owner.js';
+import partnerRoutes from './routes/partners.js';
 
 if (seedIfEmpty()) console.log('Seeded demo pharmacies, medicines and inventory.');
 
@@ -19,7 +20,7 @@ app.use(express.json({ limit: '1mb' }));
 app.use(attachUser);
 
 app.get('/api/health', (_req, res) => res.json({ ok: true }));
-app.use('/api', authRoutes, catalogRoutes, prescriptionRoutes, orderRoutes, ownerRoutes);
+app.use('/api', authRoutes, catalogRoutes, prescriptionRoutes, orderRoutes, partnerRoutes, ownerRoutes);
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
 
 // In production, serve the built React app from the same server
@@ -32,7 +33,7 @@ if (fs.existsSync(clientDist)) {
 app.use((err, _req, res, _next) => {
   const status = err.status || (err.code === 'LIMIT_FILE_SIZE' ? 413 : 500);
   if (status >= 500) console.error(err);
-  const message = err.code === 'LIMIT_FILE_SIZE' ? 'File is too large (max 8 MB)' : status >= 500 ? 'Something went wrong' : err.message;
+  const message = err.code === 'LIMIT_FILE_SIZE' ? 'File is too large (max 10 MB)' : status >= 500 && !err.expose ? 'Something went wrong' : err.message;
   res.status(status).json({ error: message });
 });
 

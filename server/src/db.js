@@ -146,6 +146,14 @@ addColumn('orders', 'rating', 'INTEGER');
 addColumn('orders', 'review', 'TEXT');
 addColumn('orders', 'status_note', 'TEXT'); // e.g. reason for rejection
 
+// Store onboarding: link a store to its map listing (so it can't be claimed twice),
+// a store-wide discount on MRP, and licence verification status.
+addColumn('stores', 'source', "TEXT NOT NULL DEFAULT 'manual'"); // manual | google | osm
+addColumn('stores', 'source_id', 'TEXT'); // Google place ID or OpenStreetMap element
+addColumn('stores', 'discount_pct', 'REAL');
+addColumn('stores', 'verified', 'INTEGER NOT NULL DEFAULT 1'); // new sign-ups start at 0
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_stores_source ON stores(source, source_id) WHERE source_id IS NOT NULL');
+
 /** Run fn inside a transaction; rolls back if it throws. */
 export function tx(fn) {
   db.exec('BEGIN');
@@ -163,5 +171,6 @@ export class HttpError extends Error {
   constructor(status, message) {
     super(message);
     this.status = status;
+    this.expose = true; // safe to show to the user, even for 5xx
   }
 }

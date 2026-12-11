@@ -14,6 +14,9 @@ export const AREAS = [
   { label: 'Viman Nagar, Pune', lat: 18.5679, lng: 73.9143 },
   { label: 'Kharadi, Pune', lat: 18.5515, lng: 73.9348 },
   { label: 'Hadapsar, Pune', lat: 18.5089, lng: 73.926 },
+  { label: 'Hinjewadi, Pune', lat: 18.5913, lng: 73.7389 },
+  { label: 'Pimpri, Pune', lat: 18.6279, lng: 73.8009 },
+  { label: 'Bhosari, Pune', lat: 18.621, lng: 73.8501 },
 ];
 
 export const MAX_RADIUS_KM = 12;
