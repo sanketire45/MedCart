@@ -111,3 +111,6 @@ export const FORM_ICON = {
 };
 
 export const directionsUrl = (lat, lng) => `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`;
+
+/** "★ 4.3", or "New" for a store nobody has rated yet. */
+export const storeRating = (s) => (s.rating_count > 0 ? `★ ${Number(s.rating).toFixed(1)}` : 'New');

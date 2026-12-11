@@ -36,11 +36,24 @@ export default function Store() {
       <div className="store-hero card">
         <div className="store-hero-art" style={{ background: storeGradient(store.id) }}>{initials(store.name)}</div>
         <div className="grow">
-          <h1>{store.name}</h1>
+          <h1>
+            {store.name}{' '}
+            {store.verified ? (
+              <span className="badge badge-verified" title={`Drug licence ${store.license_no} checked by MedCart`}><Icon name="shield" size={12} /> Licence verified</span>
+            ) : (
+              <span className="badge badge-new" title="Recently joined. Licence check in progress.">New on MedCart</span>
+            )}
+          </h1>
           <div className="muted">{store.address}, {store.area}, {store.city}</div>
           <div className="store-meta">
-            <span className="rating"><Icon name="star" size={12} /> {store.rating.toFixed(1)}</span>
-            <span className="muted small">{store.rating_count.toLocaleString('en-IN')} ratings</span>
+            {store.rating_count > 0 ? (
+              <>
+                <span className="rating"><Icon name="star" size={12} /> {store.rating.toFixed(1)}</span>
+                <span className="muted small">{store.rating_count.toLocaleString('en-IN')} ratings</span>
+              </>
+            ) : (
+              <span className="rating rating-new">New</span>
+            )}
             <span><Icon name="bike" size={14} /> {store.eta_mins} min · {store.distance_km} km</span>
             <span><Icon name="clock" size={14} /> {fmtHours(store.open_time, store.close_time)}</span>
             <span className="muted small">Lic. {store.license_no}</span>

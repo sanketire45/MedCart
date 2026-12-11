@@ -833,3 +833,4 @@ body.modal-open { overflow: hidden; }
   .sticky-foot { box-shadow: 0 -6px 18px rgba(0, 0, 0, 0.4); }
   .reg-step-num { color: #263029; }
 }
+.rating.rating-new { background: var(--blue-soft); color: var(--blue); }

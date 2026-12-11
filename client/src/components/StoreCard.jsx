@@ -16,7 +16,7 @@ export default function StoreCard({ store }) {
       <div className="store-body">
         <div className="store-title">
           <h3>{store.name}</h3>
-          <span className="rating"><Icon name="star" size={12} /> {store.rating.toFixed(1)}</span>
+          {store.rating_count > 0 ? <span className="rating"><Icon name="star" size={12} /> {store.rating.toFixed(1)}</span> : <span className="rating rating-new">New</span>}
         </div>
         <div className="muted small">{store.area} · {store.distance_km} km</div>
         <div className="muted small">{fmtHours(store.open_time, store.close_time)} · {store.item_count} products</div>

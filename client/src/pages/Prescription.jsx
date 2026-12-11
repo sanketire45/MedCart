@@ -4,7 +4,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api, fetchFileUrl, qs } from '../api.js';
 import { Empty, GenericBadge, Icon, MedIcon, QtyStepper, RxBadge, Spinner } from '../components/ui.jsx';
 import { useApp } from '../context/AppContext.jsx';
-import { inr, makeSamplePrescription, prepareUpload } from '../utils.js';
+import { inr, makeSamplePrescription, prepareUpload, storeRating } from '../utils.js';
 
 function MedicinePicker({ onPick }) {
   const { location } = useApp();
@@ -349,7 +349,7 @@ export default function Prescription() {
                         <b>{q.store.name}</b>
                         {q.badges.filter((b) => b !== 'All items available').map((b) => <span key={b} className={`badge badge-${b.toLowerCase()}`}>{b}</span>)}
                       </div>
-                      <div className="muted small">{q.store.area} · {q.store.distance_km} km · <Icon name="clock" size={12} /> {q.store.eta_mins} min · ★ {q.store.rating}</div>
+                      <div className="muted small">{q.store.area} · {q.store.distance_km} km · <Icon name="clock" size={12} /> {q.store.eta_mins} min · {storeRating(q.store)}</div>
                       <div className={`avail small ${full ? 'ok' : 'partial'}`}>
                         {full ? `✓ All ${q.requested_count} medicines available` : `${q.available_count} of ${q.requested_count} available · missing ${q.missing.map((m) => m.name).join(', ')}`}
                       </div>

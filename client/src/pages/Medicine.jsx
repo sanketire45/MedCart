@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { api, qs } from '../api.js';
 import { AddButton, Empty, GenericBadge, Icon, MedIcon, RxBadge, SkeletonList } from '../components/ui.jsx';
 import { useApp } from '../context/AppContext.jsx';
-import { inr, pctOff } from '../utils.js';
+import { inr, pctOff, storeRating } from '../utils.js';
 
 export default function Medicine() {
   const { id } = useParams();
@@ -80,7 +80,7 @@ export default function Medicine() {
                 <Link to={`/store/${o.store.id}`} className="store-link">{o.store.name}</Link>
                 {i === 0 && o.stock > 0 && <span className="badge badge-best">Lowest price</span>}
                 <div className="muted small">
-                  {o.store.area} · {o.store.distance_km} km · <Icon name="clock" size={12} /> {o.store.eta_mins} min · ★ {o.store.rating}
+                  {o.store.area} · {o.store.distance_km} km · <Icon name="clock" size={12} /> {o.store.eta_mins} min · {storeRating(o.store)}
                 </div>
               </div>
               <div className="offer-price">
