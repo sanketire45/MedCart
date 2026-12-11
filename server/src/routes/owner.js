@@ -1,8 +1,13 @@
 // Pharmacy partner panel: manage stores, inventory/prices and incoming orders.
 import { Router } from 'express';
+import multer from 'multer';
 import { db, HttpError, tx } from '../db.js';
-import { requireAuth, requireOwner } from '../lib/auth.js';
+import { rateLimit, requireAuth, requireOwner } from '../lib/auth.js';
 import { invalidateMatcherIndex } from '../lib/matcher.js';
+import { extractText } from '../lib/ocr.js';
+import { discountedPrice } from '../lib/pricing.js';
+import { matchRows, rowsFromAiInvoice, rowsFromCsv, rowsFromOcrText } from '../lib/stockImport.js';
+import { describeAIError, readInvoiceWithAI, visionEnabled } from '../lib/vision.js';
 import { loadOrder, restock } from './orders.js';
 
 const router = Router();
@@ -107,6 +112,110 @@ router.delete('/owner/stores/:id/inventory/:medicineId', (req, res) => {
   const store = ownStore(req, req.params.id);
   db.prepare('DELETE FROM inventory WHERE store_id = ? AND medicine_id = ?').run(store.id, req.params.medicineId);
   res.json({ ok: true });
+});
+
+// Store-wide discount on MRP; optionally re-price everything already listed
+router.post('/owner/stores/:id/discount', (req, res) => {
+  const store = ownStore(req, req.params.id);
+  const d = parseFloat(req.body.discount_pct);
+  if (!(d >= 0 && d <= 50)) throw new HttpError(400, 'Discount must be between 0% and 50%');
+  const rows = db.prepare('SELECT i.medicine_id, m.mrp FROM inventory i JOIN medicines m ON m.id = i.medicine_id WHERE i.store_id = ?').all(store.id);
+  const reprice = req.body.apply_to_all !== false;
+  tx(() => {
+    db.prepare('UPDATE stores SET discount_pct = ? WHERE id = ?').run(d, store.id);
+    if (!reprice) return;
+    const upd = db.prepare("UPDATE inventory SET price = ?, updated_at = datetime('now') WHERE store_id = ? AND medicine_id = ?");
+    for (const r of rows) upd.run(discountedPrice(r.mrp, d), store.id, r.medicine_id);
+  });
+  res.json({ discount_pct: d, updated: reprice ? rows.length : 0 });
+});
+
+// Stock import: a photo/PDF of a distributor bill, or a CSV exported from billing software
+const IMPORT_TYPES = /^(image\/(jpeg|png|webp)|application\/pdf|text\/csv|text\/plain|application\/vnd\.ms-excel|application\/csv)$/;
+const importUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) =>
+    IMPORT_TYPES.test(file.mimetype) || /\.csv$/i.test(file.originalname)
+      ? cb(null, true)
+      : cb(new HttpError(400, 'Upload a photo of the bill (JPG, PNG), a PDF, or a CSV file')),
+});
+const importLimit = rateLimit({ windowMs: 10 * 60 * 1000, max: 20, message: 'Too many imports. Please wait a few minutes.' });
+const isCsv = (file) => /csv|ms-excel|text\/plain/.test(file.mimetype) || /\.csv$/i.test(file.originalname);
+
+router.post('/owner/stores/:id/import', importLimit, importUpload.single('file'), async (req, res) => {
+  const store = ownStore(req, req.params.id);
+  const file = req.file;
+  if (!file) throw new HttpError(400, 'No file uploaded');
+
+  let engine = null;
+  let note = null;
+  let parsed;
+  if (isCsv(file)) {
+    engine = 'csv';
+    parsed = matchRows(rowsFromCsv(file.buffer.toString('utf8')));
+  } else {
+    if (visionEnabled()) {
+      try {
+        const bill = await readInvoiceWithAI(file.buffer, file.mimetype);
+        if (!bill.is_invoice) note = "This doesn't look like a bill or stock list. Check the photo.";
+        engine = 'ai';
+        parsed = matchRows(rowsFromAiInvoice(bill.items));
+      } catch (err) {
+        console.warn('AI bill reading failed, using OCR:', describeAIError(err));
+        note = `AI reading failed (${describeAIError(err)}), so basic scanning was used.`;
+      }
+    }
+    if (!engine) {
+      if (file.mimetype === 'application/pdf') throw new HttpError(400, 'Reading PDF bills needs AI reading to be enabled. Upload a photo or a CSV instead.');
+      engine = 'ocr';
+      parsed = matchRows(rowsFromOcrText(await extractText(file.buffer)));
+    }
+  }
+
+  const existing = db.prepare('SELECT price, stock FROM inventory WHERE store_id = ? AND medicine_id = ?');
+  const items = parsed.items.map(({ medicine: m, qty, line, confidence }) => {
+    const have = existing.get(store.id, m.id);
+    return {
+      medicine: { id: m.id, name: m.name, generic_name: m.generic_name, pack_size: m.pack_size, mrp: m.mrp, rx_required: m.rx_required, form: m.form },
+      qty,
+      price: have?.price ?? discountedPrice(m.mrp, store.discount_pct ?? 10),
+      current_stock: have ? have.stock : null,
+      line,
+      confidence,
+    };
+  });
+  res.json({ engine, note, items, unmatched: parsed.unmatched });
+});
+
+// Apply a reviewed import. mode "add" adds to current stock, "set" replaces it.
+router.post('/owner/stores/:id/import/apply', (req, res) => {
+  const store = ownStore(req, req.params.id);
+  const mode = req.body.mode === 'set' ? 'set' : 'add';
+  const list = Array.isArray(req.body.items) ? req.body.items.slice(0, 2000) : [];
+  const getMed = db.prepare('SELECT id, mrp FROM medicines WHERE id = ?');
+  const getInv = db.prepare('SELECT price, stock FROM inventory WHERE store_id = ? AND medicine_id = ?');
+  const upsert = db.prepare(
+    `INSERT INTO inventory (store_id, medicine_id, price, stock) VALUES (?, ?, ?, ?)
+     ON CONFLICT (store_id, medicine_id) DO UPDATE SET price = excluded.price, stock = excluded.stock, updated_at = datetime('now')`
+  );
+  let added = 0;
+  let updated = 0;
+  tx(() => {
+    for (const it of list) {
+      const m = getMed.get(it.medicine_id);
+      const qty = Math.min(9999, Math.max(0, parseInt(it.qty, 10) || 0));
+      if (!m) continue;
+      const have = getInv.get(store.id, m.id);
+      let price = Math.round(parseFloat(it.price) * 100) / 100;
+      if (!(price > 0 && price <= m.mrp)) price = have?.price ?? discountedPrice(m.mrp, store.discount_pct ?? 10);
+      const stock = mode === 'add' && have ? Math.min(99999, have.stock + qty) : qty;
+      upsert.run(store.id, m.id, price, stock);
+      if (have) updated++;
+      else added++;
+    }
+  });
+  res.json({ added, updated });
 });
 
 /** Adds a product to the shared catalog and returns its id (caller refreshes the matcher index). */

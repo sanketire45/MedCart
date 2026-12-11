@@ -56,32 +56,63 @@ function contentBlockFor(buffer, mimeType) {
   return { type: 'image', source: { type: 'base64', media_type: mimeType, data } };
 }
 
-/**
- * Reads a prescription file. Returns the parsed object, or throws on API errors
- * (the caller falls back to local OCR).
- */
-export async function readPrescriptionWithAI(filePath, mimeType) {
-  const buffer = await fs.readFile(filePath);
+/** One structured-output call on an image or PDF. Throws on API errors so callers can fall back to OCR. */
+async function readFileWithAI(buffer, mimeType, system, schema, instruction) {
   const response = await getClient().beta.messages.parse({
     model: MODEL,
     max_tokens: 16000,
     // If the model declines, the API retries the request on a fallback model automatically
     betas: ['server-side-fallback-2026-07-01'],
     fallbacks: 'default',
-    system: SYSTEM,
-    output_config: { effort: EFFORT, format: betaZodOutputFormat(PrescriptionSchema) },
-    messages: [
-      {
-        role: 'user',
-        content: [contentBlockFor(buffer, mimeType), { type: 'text', text: 'Read this prescription and list the medicines.' }],
-      },
-    ],
+    system,
+    output_config: { effort: EFFORT, format: betaZodOutputFormat(schema) },
+    messages: [{ role: 'user', content: [contentBlockFor(buffer, mimeType), { type: 'text', text: instruction }] }],
   });
 
   if (response.stop_reason === 'refusal') throw new Error('The AI model declined to read this file');
   if (response.stop_reason === 'max_tokens') throw new Error('The AI response was cut off');
   if (!response.parsed_output) throw new Error('The AI response could not be parsed');
   return response.parsed_output;
+}
+
+/** Reads a prescription file (photo or PDF) into structured medicine data. */
+export async function readPrescriptionWithAI(filePath, mimeType) {
+  const buffer = await fs.readFile(filePath);
+  return readFileWithAI(buffer, mimeType, SYSTEM, PrescriptionSchema, 'Read this prescription and list the medicines.');
+}
+
+const InvoiceItemSchema = z.object({
+  raw_text: z.string().describe('The product line as printed'),
+  name: z.string().describe('Product name as printed, e.g. "DOLO 650 TAB"'),
+  strength: z.string().nullable().describe('Strength with unit if printed, e.g. "650 mg"'),
+  form: z
+    .enum(['tablet', 'capsule', 'syrup', 'suspension', 'injection', 'drops', 'ointment', 'cream', 'gel', 'inhaler', 'powder', 'other'])
+    .nullable(),
+  quantity: z.number().nullable().describe('Billed quantity in packs/strips/bottles (the Qty column)'),
+  free_quantity: z.number().nullable().describe('Free/scheme quantity, if a separate column shows it'),
+  mrp: z.number().nullable().describe('MRP per pack in rupees'),
+  confidence: z.enum(['high', 'medium', 'low']).describe('How sure you are of the product name'),
+});
+
+const InvoiceSchema = z.object({
+  is_invoice: z.boolean().describe('False if the image is not a purchase bill, invoice or stock list'),
+  supplier: z.string().nullable(),
+  items: z.array(InvoiceItemSchema),
+});
+
+const INVOICE_SYSTEM = `You read purchase bills that Indian pharmacies receive from medicine distributors (wholesalers), and printed stock lists.
+
+List every product line on the bill, in order.
+
+- Expand short product names the way an Indian pharmacist would ("DOLO-650 TAB" is Dolo 650 tablet, "PAN 40" is Pan 40 tablet).
+- Quantity is the number of packs billed (strips, bottles, tubes), not the number of tablets. Put free or scheme quantity in free_quantity.
+- Skip totals, taxes, discounts, the distributor's address and any non-product lines.
+- Never invent products. If a name is hard to read, give your best reading and mark confidence "low".
+- If the image is not a bill or stock list, set is_invoice to false and return no items.`;
+
+/** Reads a distributor bill (photo or PDF) into product lines with quantities. */
+export function readInvoiceWithAI(buffer, mimeType) {
+  return readFileWithAI(buffer, mimeType, INVOICE_SYSTEM, InvoiceSchema, 'Read this bill and list the products with quantities.');
 }
 
 export function describeAIError(err) {
