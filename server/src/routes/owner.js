@@ -46,6 +46,7 @@ router.get('/owner/stores', (req, res) => {
     .prepare(
       `SELECT s.*,
          (SELECT COUNT(*) FROM inventory WHERE store_id = s.id) AS item_count,
+         (SELECT COUNT(*) FROM inventory WHERE store_id = s.id AND stock <= 5) AS low_stock,
          (SELECT COUNT(*) FROM orders WHERE store_id = s.id AND status IN ('placed','accepted','packed','out_for_delivery')) AS active_orders
        FROM stores s WHERE owner_id = ? ORDER BY s.name`
     )
@@ -157,8 +158,10 @@ router.patch('/owner/orders/:id', (req, res) => {
   if (order.owner_id !== req.user.id) throw new HttpError(403, 'Not allowed');
   const next = req.body.status;
   if (!(TRANSITIONS[order.status] || []).includes(next)) throw new HttpError(400, `Cannot move order from ${order.status} to ${next}`);
+  const note = String(req.body.note || '').trim().slice(0, 200) || null;
+  if (next === 'rejected' && !note) throw new HttpError(400, 'Please give the customer a reason for rejecting');
   tx(() => {
-    db.prepare("UPDATE orders SET status = ?, updated_at = datetime('now') WHERE id = ?").run(next, order.id);
+    db.prepare("UPDATE orders SET status = ?, status_note = COALESCE(?, status_note), updated_at = datetime('now') WHERE id = ?").run(next, note, order.id);
     db.prepare('INSERT INTO order_events (order_id, status) VALUES (?, ?)').run(order.id, next);
     if (next === 'rejected') restock(order.id);
   });

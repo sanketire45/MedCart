@@ -105,4 +105,37 @@ router.post('/orders/:id/cancel', requireAuth, (req, res) => {
   res.json({ order: loadOrder(order.id, req.user) });
 });
 
+// Rate a delivered order; updates the pharmacy's average rating
+router.post('/orders/:id/rate', requireAuth, (req, res) => {
+  const order = loadOrder(req.params.id, req.user);
+  if (order.user_id !== req.user.id) throw new HttpError(403, 'Not allowed');
+  if (order.status !== 'delivered') throw new HttpError(400, 'You can rate an order after it is delivered');
+  if (order.rating) throw new HttpError(400, 'You have already rated this order');
+  const rating = parseInt(req.body.rating, 10);
+  if (!(rating >= 1 && rating <= 5)) throw new HttpError(400, 'Rating must be between 1 and 5');
+  const review = String(req.body.review || '').trim().slice(0, 500) || null;
+  tx(() => {
+    db.prepare('UPDATE orders SET rating = ?, review = ? WHERE id = ?').run(rating, review, order.id);
+    db.prepare(
+      `UPDATE stores SET rating = ROUND((rating * rating_count + ?) / (rating_count + 1), 1), rating_count = rating_count + 1 WHERE id = ?`
+    ).run(rating, order.store_id);
+  });
+  res.json({ order: loadOrder(order.id, req.user) });
+});
+
+// Current prices and availability for re-ordering a past order
+router.get('/orders/:id/reorder', requireAuth, (req, res) => {
+  const order = loadOrder(req.params.id, req.user);
+  if (order.user_id !== req.user.id) throw new HttpError(403, 'Not allowed');
+  const store = db.prepare('SELECT id, name, area, is_open FROM stores WHERE id = ?').get(order.store_id);
+  const row = db.prepare(
+    `SELECT m.*, i.price, i.stock FROM medicines m LEFT JOIN inventory i ON i.medicine_id = m.id AND i.store_id = ? WHERE m.id = ?`
+  );
+  const items = order.items.map((it) => {
+    const r = row.get(order.store_id, it.medicine_id);
+    return { ...r, qty: it.qty, available: r.price != null && r.stock >= it.qty };
+  });
+  res.json({ store, items, prescription_id: order.prescription_id });
+});
+
 export default router;
