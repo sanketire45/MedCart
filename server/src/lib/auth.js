@@ -3,7 +3,10 @@
 import crypto from 'node:crypto';
 import { db } from '../db.js';
 
+const SESSION_DAYS = 30;
+
 export function createSession(userId) {
+  db.prepare(`DELETE FROM sessions WHERE created_at <= datetime('now', '-${SESSION_DAYS} days')`).run();
   const token = crypto.randomBytes(24).toString('hex');
   db.prepare('INSERT INTO sessions (token, user_id) VALUES (?, ?)').run(token, userId);
   return token;
@@ -13,7 +16,10 @@ export function attachUser(req, _res, next) {
   const header = req.headers.authorization || '';
   if (header.startsWith('Bearer ')) {
     const user = db
-      .prepare('SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?')
+      .prepare(
+        `SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
+         WHERE s.token = ? AND s.created_at > datetime('now', '-${SESSION_DAYS} days')`
+      )
       .get(header.slice(7));
     if (user) {
       req.user = user;
@@ -35,3 +41,17 @@ export function requireOwner(req, res, next) {
 }
 
 export const publicUser = (u) => ({ id: u.id, name: u.name, phone: u.phone, role: u.role, address: u.address });
+
+/** Simple in-memory rate limiter, e.g. to cap paid AI calls per user. */
+export function rateLimit({ windowMs, max, message }) {
+  const hits = new Map();
+  return (req, res, next) => {
+    const key = req.user?.id ?? req.ip;
+    const now = Date.now();
+    const recent = (hits.get(key) || []).filter((t) => now - t < windowMs);
+    if (recent.length >= max) return res.status(429).json({ error: message });
+    recent.push(now);
+    hits.set(key, recent);
+    next();
+  };
+}
