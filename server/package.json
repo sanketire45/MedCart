@@ -1,0 +1,17 @@
+{
+  "name": "medcart-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch --disable-warning=ExperimentalWarning src/index.js",
+    "start": "node --disable-warning=ExperimentalWarning src/index.js",
+    "reset-db": "node --disable-warning=ExperimentalWarning src/reset.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.6",
+    "express": "^5.3.0",
+    "multer": "^2.5.0",
+    "tesseract.js": "^7.0.0"
+  }
+}
