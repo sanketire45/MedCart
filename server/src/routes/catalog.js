@@ -120,7 +120,7 @@ router.get('/medicines/:id', (req, res) => {
     .map((r) => {
       const s = withDistance(r, loc);
       return {
-        store: { id: s.id, name: s.name, area: s.area, rating: s.rating, distance_km: s.distance_km, eta_mins: s.eta_mins, lat: s.lat, lng: s.lng },
+        store: { id: s.id, name: s.name, area: s.area, rating: s.rating, rating_count: s.rating_count, distance_km: s.distance_km, eta_mins: s.eta_mins, lat: s.lat, lng: s.lng },
         price: r.price,
         stock: r.stock,
       };

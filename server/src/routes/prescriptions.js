@@ -232,7 +232,7 @@ router.post('/prescriptions/quote', (req, res) => {
       const mrp_total = round2(lines.reduce((s, l) => s + l.prescribed_mrp * l.qty, 0));
       const fee = deliveryFee(subtotal, store.distance_km);
       return {
-        store: { id: store.id, name: store.name, area: store.area, address: store.address, rating: store.rating, distance_km: store.distance_km, eta_mins: store.eta_mins, lat: store.lat, lng: store.lng },
+        store: { id: store.id, name: store.name, area: store.area, address: store.address, rating: store.rating, rating_count: store.rating_count, distance_km: store.distance_km, eta_mins: store.eta_mins, lat: store.lat, lng: store.lng },
         lines,
         missing,
         available_count: lines.length,
